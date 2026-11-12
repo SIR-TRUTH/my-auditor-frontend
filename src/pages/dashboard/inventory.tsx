@@ -1,19 +1,38 @@
 import React, { useState, useEffect, useRef } from 'react';
 import AppShell from '../../components/AppShell';
-import { Plus, Package, X, CheckCircle2, Camera, Upload, QrCode, Receipt } from 'lucide-react';
+import {
+  Plus,
+  Package,
+  X,
+  CheckCircle2,
+  Camera,
+  Upload,
+  QrCode,
+  Receipt,
+  AlertCircle,
+} from 'lucide-react';
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'https://my-auditor-backend-production.up.railway.app';
+const API_BASE_URL =
+  process.env.NEXT_PUBLIC_BACKEND_URL ||
+  'https://my-auditor-backend-production.up.railway.app';
 
 export default function InventoryPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [cameraModalOpen, setCameraModalOpen] = useState(false);
   const [scanType, setScanType] = useState<'qr' | 'receipt'>('qr');
-  const [scanMessage, setScanMessage] = useState('Align QR code / barcode within frame');
+  const [scanMessage, setScanMessage] = useState(
+    'Align QR code / barcode within frame'
+  );
 
   const [inventoryList, setInventoryList] = useState<any[]>([]);
   const [isLoaded, setIsLoaded] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
 
-  // Form states
+  const [businessId, setBusinessId] = useState('');
+  const [branchId, setBranchId] = useState('');
+
   const [productName, setProductName] = useState('');
   const [skuCode, setSkuCode] = useState('');
   const [openingQty, setOpeningQty] = useState(0);
@@ -23,47 +42,87 @@ export default function InventoryPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Safe fetch with error guards to prevent React hydration errors
+  // Load real business and branch IDs, then retrieve inventory.
   useEffect(() => {
     const fetchInventory = async () => {
       try {
-        const res = await fetch(`${API_BASE_URL}/api/inventory`);
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data)) {
-            setInventoryList(data);
-          }
+        const savedBusinessId = localStorage.getItem(
+          'current_business_id'
+        );
+
+        const savedBranchId = localStorage.getItem(
+          'current_branch_id'
+        );
+
+        if (!savedBusinessId || !savedBranchId) {
+          setError(
+            'Business or branch information is missing. Please complete business onboarding first.'
+          );
+          return;
         }
-      } catch (err) {
-        console.error('Failed to load inventory:', err);
+
+        setBusinessId(savedBusinessId);
+        setBranchId(savedBranchId);
+
+        const res = await fetch(
+          `${API_BASE_URL}/api/inventory?businessId=${encodeURIComponent(savedBusinessId)}`
+        );
+
+        const data = await res.json();
+
+        if (!res.ok) {
+          throw new Error(
+            data.error || 'Unable to retrieve inventory.'
+          );
+        }
+
+        if (Array.isArray(data)) {
+          setInventoryList(data);
+        }
+      } catch (err: any) {
+        console.error('Inventory retrieval error:', err);
+        setError(err.message || 'Failed to load inventory.');
       } finally {
         setIsLoaded(true);
       }
     };
+
     fetchInventory();
   }, []);
 
-  // Open Camera for QR or Receipt scanning
+  // Open camera scanner.
   const startScanner = async (type: 'qr' | 'receipt') => {
     setScanType(type);
     setCameraModalOpen(true);
-    setScanMessage(type === 'qr' ? 'Scanning QR / Barcode...' : 'Scanning Supplier Receipt / Invoice...');
-    
+
+    setScanMessage(
+      type === 'qr'
+        ? 'Scanning QR / Barcode...'
+        : 'Scanning Supplier Receipt / Invoice...'
+    );
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" } }
+        video: { facingMode: { ideal: 'environment' } },
       });
+
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
     } catch (err) {
       try {
-        const fallbackStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        const fallbackStream =
+          await navigator.mediaDevices.getUserMedia({
+            video: true,
+          });
+
         if (videoRef.current) {
           videoRef.current.srcObject = fallbackStream;
         }
       } catch (e) {
-        setScanMessage('Camera unavailable. Use photo upload below.');
+        setScanMessage(
+          'Camera unavailable. Use photo upload below.'
+        );
       }
     }
   };
@@ -71,122 +130,248 @@ export default function InventoryPage() {
   const stopScanner = () => {
     if (videoRef.current && videoRef.current.srcObject) {
       const stream = videoRef.current.srcObject as MediaStream;
+
       stream.getTracks().forEach(track => track.stop());
+      videoRef.current.srcObject = null;
     }
+
     setCameraModalOpen(false);
   };
 
-  const handleScanSuccess = (detectedName: string, detectedCost: number, detectedPrice: number) => {
+  // Existing scanner demonstration behaviour.
+  const handleScanSuccess = (
+    detectedName: string,
+    detectedCost: number,
+    detectedPrice: number
+  ) => {
     if (scanType === 'qr') {
       setProductName(detectedName || 'Scanned SKU Item');
-      setSkuCode('SKU-' + Math.floor(1000 + Math.random() * 9000));
+      setSkuCode(
+        'SKU-' + Math.floor(1000 + Math.random() * 9000)
+      );
       setOpeningQty(50);
       setCostPrice(detectedCost || 500);
       setSellingPrice(detectedPrice || 800);
     } else {
       setProductName('Receipt OCR Item (Restocked)');
-      setSkuCode('REC-' + Math.floor(1000 + Math.random() * 9000));
+      setSkuCode(
+        'REC-' + Math.floor(1000 + Math.random() * 9000)
+      );
       setOpeningQty(100);
       setCostPrice(1200);
       setSellingPrice(2000);
     }
+
     stopScanner();
     setModalOpen(true);
   };
 
+  // Save product to PostgreSQL before updating the interface.
   const handleAddProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    const newItem = {
-      id: Date.now(),
-      sku: skuCode || 'SKU-001',
-      name: productName,
-      qty: openingQty,
-      cost: costPrice,
-      price: sellingPrice,
-      valuation: openingQty * costPrice,
-    };
 
-    // Optimistically update UI immediately
-    setInventoryList(prev => [newItem, ...prev]);
-    setModalOpen(false);
+    setError('');
+    setSuccess('');
 
-    try {
-      await fetch(`${API_BASE_URL}/api/inventory`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newItem),
-      });
-    } catch (err) {
-      console.error('Backend sync error:', err);
+    if (!businessId || !branchId) {
+      setError(
+        'Business or branch ID is missing. Please complete onboarding.'
+      );
+      return;
     }
 
-    // Reset form
-    setProductName('');
-    setSkuCode('');
-    setOpeningQty(0);
-    setCostPrice(0);
-    setSellingPrice(0);
+    if (
+      !productName.trim() ||
+      !skuCode.trim() ||
+      openingQty < 0 ||
+      costPrice < 0 ||
+      sellingPrice < 0
+    ) {
+      setError('Please enter valid product information.');
+      return;
+    }
+
+    setSaving(true);
+
+    try {
+      const payload = {
+        businessId,
+        branchId,
+        name: productName.trim(),
+        sku: skuCode.trim().toUpperCase(),
+        category: null,
+        quantity: openingQty,
+        costPrice,
+        sellingPrice,
+        minStockLevel: 5,
+      };
+
+      const res = await fetch(`${API_BASE_URL}/api/inventory`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        throw new Error(
+          data.error || 'Failed to save product to the database.'
+        );
+      }
+
+      // Only add the product after successful database creation.
+      setInventoryList(prev => [data, ...prev]);
+
+      setSuccess('Product successfully saved to PostgreSQL.');
+
+      setModalOpen(false);
+
+      setProductName('');
+      setSkuCode('');
+      setOpeningQty(0);
+      setCostPrice(0);
+      setSellingPrice(0);
+
+    } catch (err: any) {
+      console.error('Product creation error:', err);
+      setError(err.message || 'Failed to save product.');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const totalValuation = inventoryList.reduce((acc, curr) => acc + (curr.valuation || ((curr.qty ?? curr.opening_qty) * (curr.cost ?? curr.cost_price))), 0);
+  // Database fields are stockLevel and unitCost.
+  const getQuantity = (item: any) =>
+    Number(item.stockLevel ?? item.stock ?? item.quantity ?? 0);
+
+  const getCost = (item: any) =>
+    Number(item.unitCost ?? item.costPrice ?? 0);
+
+  const getSellingPrice = (item: any) =>
+    Number(item.sellingPrice ?? item.unitPrice ?? 0);
+
+  const getValuation = (item: any) =>
+    getQuantity(item) * getCost(item);
+
+  const totalValuation = inventoryList.reduce(
+    (acc, item) => acc + getValuation(item),
+    0
+  );
+
   const activeSkus = inventoryList.length;
 
+  const lowStockAlerts = inventoryList.filter(
+    item => getQuantity(item) <= Number(item.minStockLevel ?? 5)
+  ).length;
+
   return (
-    <AppShell 
-      title="Inventory & Weighted Average Cost (WAC)" 
+    <AppShell
+      title="Inventory & Weighted Average Cost (WAC)"
       subtitle="Track stock quantities, SKU valuations, and automatic WAC cost calculations."
       actions={
         <div className="flex items-center gap-2">
-          <button 
+          <button
             onClick={() => startScanner('qr')}
             className="px-3 py-2 rounded-xl bg-[#111827] border border-[#1F293B] text-slate-200 hover:text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
           >
-            <QrCode className="w-4 h-4 text-teal-400" /> Scan QR
+            <QrCode className="w-4 h-4 text-teal-400" />
+            Scan QR
           </button>
-          <button 
+
+          <button
             onClick={() => startScanner('receipt')}
             className="px-3 py-2 rounded-xl bg-[#111827] border border-[#1F293B] text-slate-200 hover:text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
           >
-            <Receipt className="w-4 h-4 text-teal-400" /> Scan Receipt
+            <Receipt className="w-4 h-4 text-teal-400" />
+            Scan Receipt
           </button>
-          <button 
-            onClick={() => setModalOpen(true)}
+
+          <button
+            onClick={() => {
+              setError('');
+              setSuccess('');
+              setModalOpen(true);
+            }}
             className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs flex items-center gap-1.5 transition shadow-md cursor-pointer"
           >
-            <Plus className="w-4 h-4" /> Add Product
+            <Plus className="w-4 h-4" />
+            Add Product
           </button>
         </div>
       }
     >
+      {/* Error and success messages */}
+      {error && (
+        <div className="mb-4 p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs font-bold flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          {error}
+        </div>
+      )}
+
+      {success && (
+        <div className="mb-4 p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-300 text-xs font-bold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          {success}
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="bg-[#111827] border border-[#1F293B] rounded-xl p-5 space-y-2">
-          <div className="text-xs text-slate-400 uppercase font-semibold">Total Inventory Valuation</div>
+          <div className="text-xs text-slate-400 uppercase font-semibold">
+            Total Inventory Valuation
+          </div>
           <div className="text-2xl font-bold text-white font-mono">
-            ₦{totalValuation.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+            ₦{totalValuation.toLocaleString('en-NG', {
+              minimumFractionDigits: 2,
+            })}
           </div>
         </div>
+
         <div className="bg-[#111827] border border-[#1F293B] rounded-xl p-5 space-y-2">
-          <div className="text-xs text-slate-400 uppercase font-semibold">Active SKUs</div>
-          <div className="text-2xl font-bold text-teal-400 font-mono">{activeSkus}</div>
+          <div className="text-xs text-slate-400 uppercase font-semibold">
+            Active SKUs
+          </div>
+          <div className="text-2xl font-bold text-teal-400 font-mono">
+            {activeSkus}
+          </div>
         </div>
+
         <div className="bg-[#111827] border border-[#1F293B] rounded-xl p-5 space-y-2">
-          <div className="text-xs text-slate-400 uppercase font-semibold">Low Stock Alerts</div>
-          <div className="text-2xl font-bold text-white font-mono">0</div>
+          <div className="text-xs text-slate-400 uppercase font-semibold">
+            Low Stock Alerts
+          </div>
+          <div className="text-2xl font-bold text-white font-mono">
+            {lowStockAlerts}
+          </div>
         </div>
       </div>
 
-      {/* Product Catalog Table */}
-      <div className="bg-[#111827] border border-[#1F293B] rounded-2xl overflow-hidden shadow-xl">
+      {/* Product Catalog */}
+      <div className="bg-[#111827] border border-[#1F293B] rounded-2xl overflow-hidden shadow-xl mt-5">
         <div className="p-5 border-b border-[#1F293B] flex items-center justify-between">
-          <h2 className="text-sm font-bold text-white">Product Catalog &amp; WAC Valuation</h2>
-          <span className="text-xs text-slate-400">Inventory valuation is maintained per WAC standards</span>
+          <h2 className="text-sm font-bold text-white">
+            Product Catalog &amp; WAC Valuation
+          </h2>
+
+          <span className="text-xs text-slate-400">
+            Inventory valuation is maintained per WAC standards
+          </span>
         </div>
 
-        {inventoryList.length === 0 ? (
+        {!isLoaded ? (
+          <div className="p-12 text-center text-xs text-slate-400">
+            Loading inventory from database...
+          </div>
+        ) : inventoryList.length === 0 ? (
           <div className="p-12 text-center space-y-3">
             <Package className="w-10 h-10 text-slate-600 mx-auto" />
-            <p className="text-xs text-slate-400">No inventory found. Click "Add Product", "Scan QR", or "Scan Receipt" to begin stock tracking.</p>
+            <p className="text-xs text-slate-400">
+              No inventory found. Click "Add Product" to begin stock tracking.
+            </p>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -201,15 +386,36 @@ export default function InventoryPage() {
                   <th className="p-4">Total Valuation</th>
                 </tr>
               </thead>
+
               <tbody className="divide-y divide-[#1F293B] text-slate-300">
-                {inventoryList.map((item) => (
-                  <tr key={item.id || item.sku} className="hover:bg-[#182234]/50">
-                    <td className="p-4 font-mono font-bold text-teal-400">{item.sku}</td>
-                    <td className="p-4 font-bold text-white">{item.name}</td>
-                    <td className="p-4 font-mono">{item.qty ?? item.opening_qty}</td>
-                    <td className="p-4 font-mono">₦{(item.cost ?? item.cost_price)?.toLocaleString()}</td>
-                    <td className="p-4 font-mono">₦{(item.price ?? item.selling_price)?.toLocaleString()}</td>
-                    <td className="p-4 font-mono text-teal-400 font-bold">₦{(item.valuation ?? ((item.qty ?? item.opening_qty) * (item.cost ?? item.cost_price)))?.toLocaleString()}</td>
+                {inventoryList.map(item => (
+                  <tr
+                    key={item.id || item.sku}
+                    className="hover:bg-[#182234]/50"
+                  >
+                    <td className="p-4 font-mono font-bold text-teal-400">
+                      {item.sku}
+                    </td>
+
+                    <td className="p-4 font-bold text-white">
+                      {item.name}
+                    </td>
+
+                    <td className="p-4 font-mono">
+                      {getQuantity(item)}
+                    </td>
+
+                    <td className="p-4 font-mono">
+                      ₦{getCost(item).toLocaleString('en-NG')}
+                    </td>
+
+                    <td className="p-4 font-mono">
+                      ₦{getSellingPrice(item).toLocaleString('en-NG')}
+                    </td>
+
+                    <td className="p-4 font-mono text-teal-400 font-bold">
+                      ₦{getValuation(item).toLocaleString('en-NG')}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -224,77 +430,115 @@ export default function InventoryPage() {
           <div className="bg-[#111827] border border-[#1F293B] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl relative">
             <div className="flex items-center justify-between border-b border-[#1F293B] pb-3">
               <div className="flex items-center gap-2">
-                {scanType === 'qr' ? <QrCode className="w-4 h-4 text-teal-400" /> : <Receipt className="w-4 h-4 text-teal-400" />}
+                {scanType === 'qr' ? (
+                  <QrCode className="w-4 h-4 text-teal-400" />
+                ) : (
+                  <Receipt className="w-4 h-4 text-teal-400" />
+                )}
+
                 <h3 className="text-sm font-bold text-white">
-                  {scanType === 'qr' ? 'Scan QR Code / Barcode' : 'Scan Supplier Receipt / Invoice'}
+                  {scanType === 'qr'
+                    ? 'Scan QR Code / Barcode'
+                    : 'Scan Supplier Receipt / Invoice'}
                 </h3>
               </div>
-              <button onClick={stopScanner} className="text-slate-400 hover:text-white">
+
+              <button
+                onClick={stopScanner}
+                className="text-slate-400 hover:text-white"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div 
-              onClick={() => handleScanSuccess('Scanned Premium Item', 850, 1500)}
+            <div
+              onClick={() =>
+                handleScanSuccess('Scanned Premium Item', 850, 1500)
+              }
               className="relative w-full h-72 bg-black rounded-xl overflow-hidden border border-[#1F293B] flex items-center justify-center cursor-pointer group"
             >
-              <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                className="w-full h-full object-cover"
+              />
+
               <div className="absolute inset-0 border-2 border-teal-500/30 rounded-xl pointer-events-none flex items-center justify-center">
                 <div className="w-52 h-40 border-2 border-dashed border-teal-400 rounded-xl relative animate-pulse flex items-center justify-center bg-teal-500/5">
-                  <span className="text-[10px] font-mono text-teal-300 bg-black/80 px-2.5 py-1 rounded">TAP TO CAPTURE &amp; EXTRACT</span>
+                  <span className="text-[10px] font-mono text-teal-300 bg-black/80 px-2.5 py-1 rounded">
+                    TAP TO CAPTURE &amp; EXTRACT
+                  </span>
                 </div>
               </div>
             </div>
 
             <div className="text-center">
-              <p className="text-xs text-teal-400 font-mono font-medium">{scanMessage}</p>
+              <p className="text-xs text-teal-400 font-mono font-medium">
+                {scanMessage}
+              </p>
             </div>
 
             <div className="space-y-2 pt-1 border-t border-[#1F293B]">
-              <input 
-                type="file" 
-                accept="image/*" 
+              <input
+                type="file"
+                accept="image/*"
                 capture="environment"
                 ref={fileInputRef}
                 className="hidden"
-                onChange={(e) => {
+                onChange={e => {
                   if (e.target.files && e.target.files[0]) {
-                    handleScanSuccess('Uploaded Receipt Item', 1000, 1800);
+                    handleScanSuccess(
+                      'Uploaded Receipt Item',
+                      1000,
+                      1800
+                    );
                   }
                 }}
               />
-              <button 
-                type="button" 
+
+              <button
+                type="button"
                 onClick={() => fileInputRef.current?.click()}
                 className="w-full py-2.5 rounded-xl bg-[#0A0E17] border border-[#1F293B] hover:bg-[#182234] text-slate-200 text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer"
               >
-                <Upload className="w-4 h-4 text-teal-400" /> Snap Photo / Upload from Gallery
+                <Upload className="w-4 h-4 text-teal-400" />
+                Snap Photo / Upload from Gallery
               </button>
             </div>
-
           </div>
         </div>
       )}
 
-      {/* Add Product Modal */}
+      {/* ADD PRODUCT MODAL */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-[#111827] border border-[#1F293B] rounded-2xl max-w-lg w-full p-6 space-y-6 shadow-2xl relative">
             <div className="flex items-center justify-between border-b border-[#1F293B] pb-4">
-              <h3 className="text-base font-bold text-white">Add New Product</h3>
-              <button onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-white">
+              <h3 className="text-base font-bold text-white">
+                Add New Product
+              </h3>
+
+              <button
+                onClick={() => setModalOpen(false)}
+                className="text-slate-400 hover:text-white"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <form onSubmit={handleAddProduct} className="space-y-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-300">Product Name *</label>
-                <input 
+                <label className="text-xs font-semibold text-slate-300">
+                  Product Name *
+                </label>
+
+                <input
                   type="text"
                   required
                   value={productName}
-                  onChange={(e) => setProductName(e.target.value)}
+                  onChange={e => setProductName(e.target.value)}
                   placeholder="e.g. Premium Basmati Rice"
                   className="w-full bg-[#0A0E17] border border-[#1F293B] rounded-xl px-4 py-2.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-teal-500"
                 />
@@ -302,25 +546,33 @@ export default function InventoryPage() {
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-slate-300">SKU Code *</label>
-                  <input 
+                  <label className="text-xs font-semibold text-slate-300">
+                    SKU Code *
+                  </label>
+
+                  <input
                     type="text"
                     required
                     value={skuCode}
-                    onChange={(e) => setSkuCode(e.target.value)}
+                    onChange={e => setSkuCode(e.target.value)}
                     placeholder="e.g. RICE-01"
                     className="w-full bg-[#0A0E17] border border-[#1F293B] rounded-xl px-4 py-2.5 text-xs text-white uppercase font-mono placeholder:text-slate-500 focus:outline-none focus:border-teal-500"
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-slate-300">Opening Qty *</label>
-                  <input 
-                    type="number" 
+                  <label className="text-xs font-semibold text-slate-300">
+                    Opening Qty *
+                  </label>
+
+                  <input
+                    type="number"
                     min="0"
                     required
                     value={openingQty}
-                    onChange={(e) => setOpeningQty(Number(e.target.value))}
+                    onChange={e =>
+                      setOpeningQty(Number(e.target.value))
+                    }
                     className="w-full bg-[#0A0E17] border border-[#1F293B] rounded-xl px-4 py-2.5 text-xs text-white font-mono focus:outline-none focus:border-teal-500"
                   />
                 </div>
@@ -328,46 +580,58 @@ export default function InventoryPage() {
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-slate-300">Cost Price (₦) *</label>
-                  <input 
-                    type="number" 
+                  <label className="text-xs font-semibold text-slate-300">
+                    Cost Price (₦) *
+                  </label>
+
+                  <input
+                    type="number"
                     min="0"
                     required
                     value={costPrice}
-                    onChange={(e) => setCostPrice(Number(e.target.value))}
+                    onChange={e =>
+                      setCostPrice(Number(e.target.value))
+                    }
                     className="w-full bg-[#0A0E17] border border-[#1F293B] rounded-xl px-4 py-2.5 text-xs text-white font-mono focus:outline-none focus:border-teal-500"
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-slate-300">Selling Price (₦) *</label>
-                  <input 
-                    type="number" 
+                  <label className="text-xs font-semibold text-slate-300">
+                    Selling Price (₦) *
+                  </label>
+
+                  <input
+                    type="number"
                     min="0"
                     required
                     value={sellingPrice}
-                    onChange={(e) => setSellingPrice(Number(e.target.value))}
+                    onChange={e =>
+                      setSellingPrice(Number(e.target.value))
+                    }
                     className="w-full bg-[#0A0E17] border border-[#1F293B] rounded-xl px-4 py-2.5 text-xs text-white font-mono focus:outline-none focus:border-teal-500"
                   />
                 </div>
               </div>
 
               <div className="pt-2 flex items-center justify-end gap-3">
-                <button 
-                  type="button" 
+                <button
+                  type="button"
                   onClick={() => setModalOpen(false)}
+                  disabled={saving}
                   className="px-4 py-2.5 rounded-xl bg-[#0A0E17] border border-[#1F293B] text-slate-300 text-xs font-bold hover:bg-[#182234] transition cursor-pointer"
                 >
                   Cancel
                 </button>
-                <button 
-                  type="submit" 
-                  className="px-6 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs transition shadow-lg cursor-pointer"
+
+                <button
+                  type="submit"
+                  disabled={saving || !businessId || !branchId}
+                  className="px-6 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs transition shadow-lg cursor-pointer disabled:opacity-50"
                 >
-                  Save Product
+                  {saving ? 'Saving...' : 'Save Product'}
                 </button>
               </div>
-
             </form>
           </div>
         </div>
