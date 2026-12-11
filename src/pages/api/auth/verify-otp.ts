@@ -1,36 +1,72 @@
-import type { NextApiRequest, NextApiResponse } from 'next';
-import { readStore, writeStore } from '../../../lib/authEngine';
+import type { NextApiRequest, NextApiResponse } from "next";
 
-export default function handler(req: NextApiRequest, res: NextApiResponse) {
-  if (req.method !== 'POST') {
-    return res.status(405).json({ message: 'Method not allowed' });
+const BACKEND_URL =
+  process.env.MY_AUDITOR_API_URL ||
+  "https://my-auditor-backend.vercel.app";
+
+const COOKIE_NAME = "my_auditor_session";
+
+export default async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse
+) {
+  if (req.method !== "POST") {
+    res.setHeader("Allow", ["POST"]);
+    return res.status(405).json({
+      success: false,
+      message: "Method not allowed",
+    });
   }
 
   try {
-    const { email, otp } = req.body;
-    if (!email || !otp) {
-      return res.status(400).json({ message: 'Email and OTP are required.' });
+    const response = await fetch(
+      `${BACKEND_URL}/api/auth/verify-otp`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(req.body),
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      return res.status(response.status).json(data);
     }
 
-    const otps = readStore('otps.json');
-    const validOtpRecord = otps.find(o => o.email.toLowerCase() === email.toLowerCase() && o.code === otp);
-
-    if (!validOtpRecord || validOtpRecord.expiresAt < Date.now()) {
-      return res.status(400).json({ message: 'Invalid or expired verification code.' });
+    if (!data.token || !data.expiresAt) {
+      return res.status(502).json({
+        success: false,
+        message: "The authentication service returned an invalid session.",
+      });
     }
 
-    const users = readStore('users.json');
-    const user = users.find(u => u.email.toLowerCase() === email.toLowerCase());
-    if (user) {
-      user.verified = true;
-      writeStore('users.json', users);
-    }
+    const expiresAt = new Date(data.expiresAt);
+    const maxAge = Math.max(
+      0,
+      Math.floor((expiresAt.getTime() - Date.now()) / 1000)
+    );
 
-    const remainingOtps = otps.filter(o => o.email.toLowerCase() !== email.toLowerCase());
-    writeStore('otps.json', remainingOtps);
+    res.setHeader(
+      "Set-Cookie",
+      `${COOKIE_NAME}=${encodeURIComponent(data.token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}${
+        process.env.NODE_ENV === "production" ? "; Secure" : ""
+      }`
+    );
 
-    return res.status(200).json({ success: true, message: 'Account verified successfully.' });
-  } catch (err: any) {
-    return res.status(500).json({ message: err.message || 'Internal server error' });
+    return res.status(200).json({
+      success: true,
+      message: data.message || "Email verified successfully.",
+      user: data.user,
+    });
+  } catch (error) {
+    console.error("OTP verification proxy error:", error);
+
+    return res.status(502).json({
+      success: false,
+      message: "Unable to connect to the authentication service.",
+    });
   }
 }

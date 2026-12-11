@@ -1,55 +1,39 @@
-import type { NextApiRequest, NextApiResponse } from 'next';
-import { readStore, writeStore, hashPassword } from '../../../lib/authEngine';
+import type { NextApiRequest, NextApiResponse } from "next";
 
-export default function handler(req: NextApiRequest, res: NextApiResponse) {
-  if (req.method !== 'POST') {
-    return res.status(405).json({ message: 'Method not allowed' });
+const BACKEND_URL =
+  process.env.MY_AUDITOR_API_URL ||
+  "https://my-auditor-backend.vercel.app";
+
+export default async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse
+) {
+  if (req.method !== "POST") {
+    res.setHeader("Allow", ["POST"]);
+    return res.status(405).json({
+      success: false,
+      message: "Method not allowed",
+    });
   }
 
   try {
-    const { fullName, email, phone, password } = req.body;
-
-    if (!fullName || !email || !phone || !password) {
-      return res.status(400).json({ message: 'All required fields must be filled.' });
-    }
-
-    const users = readStore('users.json');
-    const existing = users.find(u => u.email.toLowerCase() === email.toLowerCase());
-
-    if (existing) {
-      return res.status(400).json({ message: 'An account with this business email already exists.' });
-    }
-
-    const newUser = {
-      id: 'usr_' + Date.now(),
-      fullName,
-      email: email.toLowerCase(),
-      phone,
-      passwordHash: hashPassword(password),
-      role: 'OWNER',
-      verified: false,
-      createdAt: new Date().toISOString(),
-    };
-
-    users.push(newUser);
-    writeStore('users.json', users);
-
-    const otps = readStore('otps.json');
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
-    
-    otps.push({
-      email: email.toLowerCase(),
-      code: otpCode,
-      expiresAt: Date.now() + 10 * 60 * 1000,
+    const response = await fetch(`${BACKEND_URL}/api/auth/signup`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(req.body),
     });
-    writeStore('otps.json', otps);
 
-    return res.status(200).json({
-      success: true,
-      message: 'Account created successfully. OTP generated.',
-      devOtp: otpCode,
+    const data = await response.json();
+
+    return res.status(response.status).json(data);
+  } catch (error) {
+    console.error("Signup proxy error:", error);
+
+    return res.status(502).json({
+      success: false,
+      message: "Unable to connect to the authentication service.",
     });
-  } catch (err: any) {
-    return res.status(500).json({ message: err.message || 'Internal server error' });
   }
 }

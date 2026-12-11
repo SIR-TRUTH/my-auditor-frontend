@@ -4,17 +4,27 @@ import {
   Plus,
   Package,
   X,
-  CheckCircle2,
   Camera,
   Upload,
   QrCode,
   Receipt,
-  AlertCircle,
 } from 'lucide-react';
 
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_BACKEND_URL ||
-  'https://my-auditor-backend-production.up.railway.app';
+  'https://my-auditor-backend.vercel.app';
+
+interface InventoryProduct {
+  id: string;
+  name: string;
+  sku: string;
+  category?: string;
+  quantity: number;
+  costPrice: number;
+  sellingPrice: number;
+  minStockLevel: number;
+  valuation: number;
+}
 
 export default function InventoryPage() {
   const [modalOpen, setModalOpen] = useState(false);
@@ -24,14 +34,15 @@ export default function InventoryPage() {
     'Align QR code / barcode within frame'
   );
 
-  const [inventoryList, setInventoryList] = useState<any[]>([]);
+  const [inventoryList, setInventoryList] = useState<InventoryProduct[]>([]);
   const [isLoaded, setIsLoaded] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
   const [businessId, setBusinessId] = useState('');
   const [branchId, setBranchId] = useState('');
+
+  const [errorMessage, setErrorMessage] = useState('');
+  const [successMessage, setSuccessMessage] = useState('');
 
   const [productName, setProductName] = useState('');
   const [skuCode, setSkuCode] = useState('');
@@ -42,55 +53,98 @@ export default function InventoryPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Load real business and branch IDs, then retrieve inventory.
+  // Load the actual database IDs saved during onboarding.
   useEffect(() => {
+    const savedBusinessId = localStorage.getItem('current_business_id');
+    const savedBranchId = localStorage.getItem('current_branch_id');
+
+    if (!savedBusinessId || !savedBranchId) {
+      setErrorMessage(
+        'Business or branch ID is missing. Please complete business onboarding before using inventory.'
+      );
+      setIsLoaded(true);
+      return;
+    }
+
+    setBusinessId(savedBusinessId);
+    setBranchId(savedBranchId);
+  }, []);
+
+  // Fetch inventory belonging to the current business.
+  useEffect(() => {
+    if (!businessId) return;
+
     const fetchInventory = async () => {
+      setIsLoaded(false);
+      setErrorMessage('');
+
       try {
-        const savedBusinessId = localStorage.getItem(
-          'current_business_id'
-        );
+        const url =
+          `${API_BASE_URL}/api/inventory?businessId=` +
+          encodeURIComponent(businessId);
 
-        const savedBranchId = localStorage.getItem(
-          'current_branch_id'
-        );
+        const response = await fetch(url);
 
-        if (!savedBusinessId || !savedBranchId) {
-          setError(
-            'Business or branch information is missing. Please complete business onboarding first.'
-          );
-          return;
-        }
+        const json = await response.json();
 
-        setBusinessId(savedBusinessId);
-        setBranchId(savedBranchId);
-
-        const res = await fetch(
-          `${API_BASE_URL}/api/inventory?businessId=${encodeURIComponent(savedBusinessId)}`
-        );
-
-        const data = await res.json();
-
-        if (!res.ok) {
+        if (!response.ok) {
           throw new Error(
-            data.error || 'Unable to retrieve inventory.'
+            json.message || json.error || 'Unable to load inventory.'
           );
         }
 
-        if (Array.isArray(data)) {
-          setInventoryList(data);
-        }
-      } catch (err: any) {
-        console.error('Inventory retrieval error:', err);
-        setError(err.message || 'Failed to load inventory.');
+        const items = Array.isArray(json)
+          ? json
+          : Array.isArray(json.data)
+          ? json.data
+          : Array.isArray(json.products)
+          ? json.products
+          : [];
+
+        const formattedItems: InventoryProduct[] = items.map(
+          (item: any) => {
+            const quantity = Number(
+              item.stockLevel ?? item.quantity ?? item.qty ?? 0
+            );
+
+            const cost = Number(
+              item.unitCost ?? item.costPrice ?? item.cost ?? 0
+            );
+
+            const price = Number(
+              item.sellingPrice ?? item.price ?? 0
+            );
+
+            return {
+              id: item.id,
+              name: item.name,
+              sku: item.sku,
+              category: item.category || '',
+              quantity,
+              costPrice: cost,
+              sellingPrice: price,
+              minStockLevel: Number(item.minStockLevel ?? 0),
+              valuation: quantity * cost,
+            };
+          }
+        );
+
+        setInventoryList(formattedItems);
+      } catch (error: any) {
+        console.error('Failed to load inventory:', error);
+
+        setErrorMessage(
+          error.message || 'Could not connect to the inventory server.'
+        );
       } finally {
         setIsLoaded(true);
       }
     };
 
     fetchInventory();
-  }, []);
+  }, [businessId]);
 
-  // Open camera scanner.
+  // Open camera for QR or receipt scanning.
   const startScanner = async (type: 'qr' | 'receipt') => {
     setScanType(type);
     setCameraModalOpen(true);
@@ -109,36 +163,32 @@ export default function InventoryPage() {
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
-    } catch (err) {
+    } catch (error) {
       try {
         const fallbackStream =
-          await navigator.mediaDevices.getUserMedia({
-            video: true,
-          });
+          await navigator.mediaDevices.getUserMedia({ video: true });
 
         if (videoRef.current) {
           videoRef.current.srcObject = fallbackStream;
         }
-      } catch (e) {
-        setScanMessage(
-          'Camera unavailable. Use photo upload below.'
-        );
+      } catch {
+        setScanMessage('Camera unavailable. Use photo upload below.');
       }
     }
   };
 
   const stopScanner = () => {
-    if (videoRef.current && videoRef.current.srcObject) {
+    if (videoRef.current?.srcObject) {
       const stream = videoRef.current.srcObject as MediaStream;
 
-      stream.getTracks().forEach(track => track.stop());
+      stream.getTracks().forEach((track) => track.stop());
+
       videoRef.current.srcObject = null;
     }
 
     setCameraModalOpen(false);
   };
 
-  // Existing scanner demonstration behaviour.
   const handleScanSuccess = (
     detectedName: string,
     detectedCost: number,
@@ -146,17 +196,13 @@ export default function InventoryPage() {
   ) => {
     if (scanType === 'qr') {
       setProductName(detectedName || 'Scanned SKU Item');
-      setSkuCode(
-        'SKU-' + Math.floor(1000 + Math.random() * 9000)
-      );
+      setSkuCode('SKU-' + Math.floor(1000 + Math.random() * 9000));
       setOpeningQty(50);
       setCostPrice(detectedCost || 500);
       setSellingPrice(detectedPrice || 800);
     } else {
       setProductName('Receipt OCR Item (Restocked)');
-      setSkuCode(
-        'REC-' + Math.floor(1000 + Math.random() * 9000)
-      );
+      setSkuCode('REC-' + Math.floor(1000 + Math.random() * 9000));
       setOpeningQty(100);
       setCostPrice(1200);
       setSellingPrice(2000);
@@ -166,47 +212,53 @@ export default function InventoryPage() {
     setModalOpen(true);
   };
 
-  // Save product to PostgreSQL before updating the interface.
+  // Save product to PostgreSQL through the production backend.
   const handleAddProduct = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    setError('');
-    setSuccess('');
+    setErrorMessage('');
+    setSuccessMessage('');
 
     if (!businessId || !branchId) {
-      setError(
-        'Business or branch ID is missing. Please complete onboarding.'
+      setErrorMessage(
+        'Business ID or branch ID is missing. Please complete onboarding first.'
       );
       return;
     }
 
+    if (!productName.trim() || !skuCode.trim()) {
+      setErrorMessage('Product name and SKU are required.');
+      return;
+    }
+
     if (
-      !productName.trim() ||
-      !skuCode.trim() ||
+      !Number.isFinite(openingQty) ||
+      !Number.isFinite(costPrice) ||
+      !Number.isFinite(sellingPrice) ||
       openingQty < 0 ||
       costPrice < 0 ||
       sellingPrice < 0
     ) {
-      setError('Please enter valid product information.');
+      setErrorMessage('Enter valid non-negative product quantities and prices.');
       return;
     }
 
-    setSaving(true);
+    const payload = {
+      businessId,
+      branchId,
+      name: productName.trim(),
+      sku: skuCode.trim(),
+      category: 'Finished Goods',
+      quantity: Number(openingQty),
+      costPrice: Number(costPrice),
+      sellingPrice: Number(sellingPrice),
+      minStockLevel: 0,
+    };
+
+    setIsSaving(true);
 
     try {
-      const payload = {
-        businessId,
-        branchId,
-        name: productName.trim(),
-        sku: skuCode.trim().toUpperCase(),
-        category: null,
-        quantity: openingQty,
-        costPrice,
-        sellingPrice,
-        minStockLevel: 5,
-      };
-
-      const res = await fetch(`${API_BASE_URL}/api/inventory`, {
+      const response = await fetch(`${API_BASE_URL}/api/inventory`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -214,18 +266,52 @@ export default function InventoryPage() {
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
+      const json = await response.json();
 
-      if (!res.ok) {
+      if (!response.ok) {
         throw new Error(
-          data.error || 'Failed to save product to the database.'
+          json.message || json.error || 'The server rejected this product.'
         );
       }
 
-      // Only add the product after successful database creation.
-      setInventoryList(prev => [data, ...prev]);
+      const savedItem = json.data || json.product || json;
 
-      setSuccess('Product successfully saved to PostgreSQL.');
+      if (!savedItem.id) {
+        throw new Error(
+          'The server response did not contain a saved product ID.'
+        );
+      }
+
+      const quantity = Number(
+        savedItem.stockLevel ?? savedItem.quantity ?? openingQty
+      );
+
+      const cost = Number(
+        savedItem.unitCost ?? savedItem.costPrice ?? costPrice
+      );
+
+      const price = Number(
+        savedItem.sellingPrice ?? sellingPrice
+      );
+
+      const formattedProduct: InventoryProduct = {
+        id: savedItem.id,
+        name: savedItem.name || productName,
+        sku: savedItem.sku || skuCode,
+        category: savedItem.category || 'Finished Goods',
+        quantity,
+        costPrice: cost,
+        sellingPrice: price,
+        minStockLevel: Number(savedItem.minStockLevel ?? 0),
+        valuation: quantity * cost,
+      };
+
+      setInventoryList((previous) => [
+        formattedProduct,
+        ...previous,
+      ]);
+
+      setSuccessMessage('Product saved successfully.');
 
       setModalOpen(false);
 
@@ -234,37 +320,28 @@ export default function InventoryPage() {
       setOpeningQty(0);
       setCostPrice(0);
       setSellingPrice(0);
+    } catch (error: any) {
+      console.error('Product save failed:', error);
 
-    } catch (err: any) {
-      console.error('Product creation error:', err);
-      setError(err.message || 'Failed to save product.');
+      setErrorMessage(
+        error.message || 'Could not save product to the database.'
+      );
     } finally {
-      setSaving(false);
+      setIsSaving(false);
     }
   };
 
-  // Database fields are stockLevel and unitCost.
-  const getQuantity = (item: any) =>
-    Number(item.stockLevel ?? item.stock ?? item.quantity ?? 0);
-
-  const getCost = (item: any) =>
-    Number(item.unitCost ?? item.costPrice ?? 0);
-
-  const getSellingPrice = (item: any) =>
-    Number(item.sellingPrice ?? item.unitPrice ?? 0);
-
-  const getValuation = (item: any) =>
-    getQuantity(item) * getCost(item);
-
   const totalValuation = inventoryList.reduce(
-    (acc, item) => acc + getValuation(item),
+    (total, item) => total + item.valuation,
     0
   );
 
   const activeSkus = inventoryList.length;
 
-  const lowStockAlerts = inventoryList.filter(
-    item => getQuantity(item) <= Number(item.minStockLevel ?? 5)
+  const lowStockCount = inventoryList.filter(
+    (item) =>
+      item.minStockLevel > 0 &&
+      item.quantity <= item.minStockLevel
   ).length;
 
   return (
@@ -290,11 +367,7 @@ export default function InventoryPage() {
           </button>
 
           <button
-            onClick={() => {
-              setError('');
-              setSuccess('');
-              setModalOpen(true);
-            }}
+            onClick={() => setModalOpen(true)}
             className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs flex items-center gap-1.5 transition shadow-md cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -303,18 +376,16 @@ export default function InventoryPage() {
         </div>
       }
     >
-      {/* Error and success messages */}
-      {error && (
-        <div className="mb-4 p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs font-bold flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          {error}
+      {/* Status messages */}
+      {errorMessage && (
+        <div className="mb-4 p-4 rounded-xl border border-red-500/30 bg-red-500/10 text-red-300 text-xs">
+          {errorMessage}
         </div>
       )}
 
-      {success && (
-        <div className="mb-4 p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-300 text-xs font-bold flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          {success}
+      {successMessage && (
+        <div className="mb-4 p-4 rounded-xl border border-teal-500/30 bg-teal-500/10 text-teal-300 text-xs">
+          {successMessage}
         </div>
       )}
 
@@ -324,8 +395,10 @@ export default function InventoryPage() {
           <div className="text-xs text-slate-400 uppercase font-semibold">
             Total Inventory Valuation
           </div>
+
           <div className="text-2xl font-bold text-white font-mono">
-            ₦{totalValuation.toLocaleString('en-NG', {
+            G�
+            {totalValuation.toLocaleString('en-NG', {
               minimumFractionDigits: 2,
             })}
           </div>
@@ -335,6 +408,7 @@ export default function InventoryPage() {
           <div className="text-xs text-slate-400 uppercase font-semibold">
             Active SKUs
           </div>
+
           <div className="text-2xl font-bold text-teal-400 font-mono">
             {activeSkus}
           </div>
@@ -344,14 +418,15 @@ export default function InventoryPage() {
           <div className="text-xs text-slate-400 uppercase font-semibold">
             Low Stock Alerts
           </div>
+
           <div className="text-2xl font-bold text-white font-mono">
-            {lowStockAlerts}
+            {lowStockCount}
           </div>
         </div>
       </div>
 
-      {/* Product Catalog */}
-      <div className="bg-[#111827] border border-[#1F293B] rounded-2xl overflow-hidden shadow-xl mt-5">
+      {/* Product Catalog Table */}
+      <div className="bg-[#111827] border border-[#1F293B] rounded-2xl overflow-hidden shadow-xl mt-4">
         <div className="p-5 border-b border-[#1F293B] flex items-center justify-between">
           <h2 className="text-sm font-bold text-white">
             Product Catalog &amp; WAC Valuation
@@ -369,8 +444,10 @@ export default function InventoryPage() {
         ) : inventoryList.length === 0 ? (
           <div className="p-12 text-center space-y-3">
             <Package className="w-10 h-10 text-slate-600 mx-auto" />
+
             <p className="text-xs text-slate-400">
-              No inventory found. Click "Add Product" to begin stock tracking.
+              No inventory found. Click "Add Product", "Scan QR", or
+              "Scan Receipt" to begin stock tracking.
             </p>
           </div>
         ) : (
@@ -388,9 +465,9 @@ export default function InventoryPage() {
               </thead>
 
               <tbody className="divide-y divide-[#1F293B] text-slate-300">
-                {inventoryList.map(item => (
+                {inventoryList.map((item) => (
                   <tr
-                    key={item.id || item.sku}
+                    key={item.id}
                     className="hover:bg-[#182234]/50"
                   >
                     <td className="p-4 font-mono font-bold text-teal-400">
@@ -402,19 +479,19 @@ export default function InventoryPage() {
                     </td>
 
                     <td className="p-4 font-mono">
-                      {getQuantity(item)}
+                      {item.quantity.toLocaleString()}
                     </td>
 
                     <td className="p-4 font-mono">
-                      ₦{getCost(item).toLocaleString('en-NG')}
+                      G�{item.costPrice.toLocaleString('en-NG')}
                     </td>
 
                     <td className="p-4 font-mono">
-                      ₦{getSellingPrice(item).toLocaleString('en-NG')}
+                      G�{item.sellingPrice.toLocaleString('en-NG')}
                     </td>
 
                     <td className="p-4 font-mono text-teal-400 font-bold">
-                      ₦{getValuation(item).toLocaleString('en-NG')}
+                      G�{item.valuation.toLocaleString('en-NG')}
                     </td>
                   </tr>
                 ))}
@@ -487,7 +564,7 @@ export default function InventoryPage() {
                 capture="environment"
                 ref={fileInputRef}
                 className="hidden"
-                onChange={e => {
+                onChange={(e) => {
                   if (e.target.files && e.target.files[0]) {
                     handleScanSuccess(
                       'Uploaded Receipt Item',
@@ -511,7 +588,7 @@ export default function InventoryPage() {
         </div>
       )}
 
-      {/* ADD PRODUCT MODAL */}
+      {/* Add Product Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-[#111827] border border-[#1F293B] rounded-2xl max-w-lg w-full p-6 space-y-6 shadow-2xl relative">
@@ -538,7 +615,7 @@ export default function InventoryPage() {
                   type="text"
                   required
                   value={productName}
-                  onChange={e => setProductName(e.target.value)}
+                  onChange={(e) => setProductName(e.target.value)}
                   placeholder="e.g. Premium Basmati Rice"
                   className="w-full bg-[#0A0E17] border border-[#1F293B] rounded-xl px-4 py-2.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-teal-500"
                 />
@@ -554,7 +631,7 @@ export default function InventoryPage() {
                     type="text"
                     required
                     value={skuCode}
-                    onChange={e => setSkuCode(e.target.value)}
+                    onChange={(e) => setSkuCode(e.target.value)}
                     placeholder="e.g. RICE-01"
                     className="w-full bg-[#0A0E17] border border-[#1F293B] rounded-xl px-4 py-2.5 text-xs text-white uppercase font-mono placeholder:text-slate-500 focus:outline-none focus:border-teal-500"
                   />
@@ -570,7 +647,7 @@ export default function InventoryPage() {
                     min="0"
                     required
                     value={openingQty}
-                    onChange={e =>
+                    onChange={(e) =>
                       setOpeningQty(Number(e.target.value))
                     }
                     className="w-full bg-[#0A0E17] border border-[#1F293B] rounded-xl px-4 py-2.5 text-xs text-white font-mono focus:outline-none focus:border-teal-500"
@@ -581,7 +658,7 @@ export default function InventoryPage() {
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-slate-300">
-                    Cost Price (₦) *
+                    Cost Price (G�) *
                   </label>
 
                   <input
@@ -589,7 +666,7 @@ export default function InventoryPage() {
                     min="0"
                     required
                     value={costPrice}
-                    onChange={e =>
+                    onChange={(e) =>
                       setCostPrice(Number(e.target.value))
                     }
                     className="w-full bg-[#0A0E17] border border-[#1F293B] rounded-xl px-4 py-2.5 text-xs text-white font-mono focus:outline-none focus:border-teal-500"
@@ -598,7 +675,7 @@ export default function InventoryPage() {
 
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-slate-300">
-                    Selling Price (₦) *
+                    Selling Price (G�) *
                   </label>
 
                   <input
@@ -606,7 +683,7 @@ export default function InventoryPage() {
                     min="0"
                     required
                     value={sellingPrice}
-                    onChange={e =>
+                    onChange={(e) =>
                       setSellingPrice(Number(e.target.value))
                     }
                     className="w-full bg-[#0A0E17] border border-[#1F293B] rounded-xl px-4 py-2.5 text-xs text-white font-mono focus:outline-none focus:border-teal-500"
@@ -618,7 +695,6 @@ export default function InventoryPage() {
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  disabled={saving}
                   className="px-4 py-2.5 rounded-xl bg-[#0A0E17] border border-[#1F293B] text-slate-300 text-xs font-bold hover:bg-[#182234] transition cursor-pointer"
                 >
                   Cancel
@@ -626,10 +702,10 @@ export default function InventoryPage() {
 
                 <button
                   type="submit"
-                  disabled={saving || !businessId || !branchId}
-                  className="px-6 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs transition shadow-lg cursor-pointer disabled:opacity-50"
+                  disabled={isSaving}
+                  className="px-6 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white font-bold text-xs transition shadow-lg cursor-pointer"
                 >
-                  {saving ? 'Saving...' : 'Save Product'}
+                  {isSaving ? 'Saving...' : 'Save Product'}
                 </button>
               </div>
             </form>

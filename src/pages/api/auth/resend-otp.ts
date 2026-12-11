@@ -1,36 +1,42 @@
-import type { NextApiRequest, NextApiResponse } from 'next';
-import { readStore, writeStore } from '../../../lib/authEngine';
+import type { NextApiRequest, NextApiResponse } from "next";
 
-export default function handler(req: NextApiRequest, res: NextApiResponse) {
-  if (req.method !== 'POST') {
-    return res.status(405).json({ message: 'Method not allowed' });
+const BACKEND_URL =
+  process.env.MY_AUDITOR_API_URL ||
+  "https://my-auditor-backend.vercel.app";
+
+export default async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse
+) {
+  if (req.method !== "POST") {
+    res.setHeader("Allow", ["POST"]);
+    return res.status(405).json({
+      success: false,
+      message: "Method not allowed",
+    });
   }
 
   try {
-    const { email } = req.body;
-    if (!email) {
-      return res.status(400).json({ message: 'Email is required.' });
-    }
+    const response = await fetch(
+      `${BACKEND_URL}/api/auth/resend-otp`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(req.body),
+      }
+    );
 
-    const otps = readStore('otps.json');
-    const newOtpCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const data = await response.json();
 
-    // Filter out existing OTPs for this email and add new one
-    const updatedOtps = otps.filter(o => o.email.toLowerCase() !== email.toLowerCase());
-    updatedOtps.push({
-      email: email.toLowerCase(),
-      code: newOtpCode,
-      expiresAt: Date.now() + 10 * 60 * 1000,
+    return res.status(response.status).json(data);
+  } catch (error) {
+    console.error("Resend OTP proxy error:", error);
+
+    return res.status(502).json({
+      success: false,
+      message: "Unable to connect to the authentication service.",
     });
-    
-    writeStore('otps.json', updatedOtps);
-
-    return res.status(200).json({
-      success: true,
-      message: 'A new verification code has been generated.',
-      devOtp: newOtpCode,
-    });
-  } catch (err: any) {
-    return res.status(500).json({ message: err.message || 'Internal server error' });
   }
 }
